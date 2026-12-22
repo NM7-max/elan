@@ -228,5 +228,12 @@ P.planche = {az: 76, el: 8, hot: ['abdos'], warm: ['epaules', 'fessiers', 'quadr
 P.penche = {az: 80, hot: ['ischios', 'lombaires'], warm: ['mollets'], arrows: [{j: 'L.wr', a: 0, b: 1, off: [0, 0, .12]}], keys: [
   {pose: {...stand, F: flat(.08, 0, 2)}, hold: .4, go: 1.8, step: ['Debout', 'Pieds joints, jambes tendues.']},
   {pose: {hip: [0, .955, -.11], pel: [92], sp: [52, 0, 0], hd: [20, 0, 0], F: flat(.08, 0, 2), H: s(-.03, -.54, .02)}, hold: 1.6, go: 1.6, step: ['Mesure', 'Descends les mains sans plier les genoux et mesure la distance doigts-sol. 0 si tu touches.']}]};
+/* Fin de séance : hors bibliothèque d'exercices */
+P.victoire = {az: 18, el: 6, keys: [
+  {pose: {hip: [0, .86, -.06], pel: [14], hd: [-8, 0, 0], F: flat(.15, 0, 12), H: s(.12, -.2, .26, {g: 1, e: [.5, -1, -.2]})}, hold: .05, go: .26, ease: 'out'},
+  {pose: {hip: [0, 1.12, 0], pel: [-3], hd: [-10, 0, 0], F: fh(.07, -.84, -.06, {pf: 34}), H: s(.2, .46, .06, {g: 1, n: [-1, 0, .3], e: [1, 0, -.2]})}, hold: .06, go: .28, ease: 'in'},
+  {pose: {hip: [0, .9, -.04], pel: [9], hd: [-12, 0, 0], F: flat(.15, 0, 12), H: s(.24, .4, .1, {g: 1, n: [-1, 0, .3], e: [1, 0, -.2]})}, go: .35},
+  {pose: {hip: [0, .962, 0], hd: [-6, 0, 0], F: flat(.15, 0, 12), H: s(.24, .42, .06, {g: 1, n: [-1, 0, .3], e: [1, 0, -.2]})}, hold: 1.1, go: .45},
+  {pose: {hip: [0, .955, 0], hd: [2, 0, 0], F: flat(.15, 0, 12), H: s(.12, -.16, .28, {g: 1, e: [.5, -1, -.2]})}, hold: .3, go: .4}]};
 window.POSES = P;
 })();
