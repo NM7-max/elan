@@ -1,4 +1,4 @@
-/* Moteur du mannequin 3D : transforme des poses clés (positions des mains, pieds, bassin)
+/* Moteur du personnage 3D : transforme des poses clés (positions des mains, pieds, bassin)
    en animation, avec cinématique inverse sur les bras et les jambes. */
 (() => {
 const {Vector3, Quaternion, Matrix4, Euler, Color} = THREE;
@@ -9,14 +9,14 @@ const FWD = new Vector3(0, 0, 1);
 
 /* Mesures du squelette (mètres), lues sur le modèle en pose neutre */
 const REST = {
-  hips: [0, 1.0399, .0208], spine: [0, 1.1417, .0221], spine1: [0, 1.2426, .0121], spine2: [0, 1.3336, -.0017],
-  neck: [0, 1.5003, -.0268], head: [0, 1.5965, -.01],
-  sho: [.0457, 1.443, -.0279], arm: [.1516, 1.4378, -.0503], fore: [.43, 1.4378, -.0503], hand: [.7133, 1.4378, -.0503],
-  up: [.0821, .9724, .0048], leg: [.0821, .5287, .0076], foot: [.0821, .0844, -.0222], toe: [.0821, -.0029, .0849]
+  hips: [0, 1.03, 0], spine: [0, 1.0439, -.0017], spine1: [0, 1.2012, -.0088], spine2: [0, 1.3582, -.0202],
+  neck: [0, 1.5634, -.0125], head: [0, 1.6315, .0084],
+  sho: [.0749, 1.5003, -.0243], arm: [.2163, 1.4681, -.0261], fore: [.5101, 1.4681, -.0261], hand: [.7886, 1.4681, -.0261],
+  up: [.0908, .9724, 0], leg: [.0908, .5102, 0], foot: [.0908, .1024, 0], toe: [.0908, .0004, .1419]
 };
 const off = (a, b, s = 1) => new Vector3((REST[b][0] - REST[a][0]) * s, REST[b][1] - REST[a][1], REST[b][2] - REST[a][2]);
-const LEN = {ua: .2784, fa: .2833, th: .4437, sh: .4453};
-const ANK = .0873;
+const LEN = {ua: .2938, fa: .2785, th: .4623, sh: .4078};
+const ANK = .1005, BALL = [0, -.1005, .1419], HEEL = [0, -.1005, -.045];
 
 /* Rotation qui envoie (d0, n0) sur (d, n) */
 function basis(d, n) {
@@ -34,7 +34,7 @@ function align(d0, n0, d, n) {
 function trunk(c) {
   const o = {};
   o.qh = c.pel.clone();
-  o.hips = c.hip.clone().add(new Vector3(0, .0675, .016).applyQuaternion(o.qh));
+  o.hips = c.hip.clone().add(new Vector3(0, REST.hips[1] - REST.up[1], 0).applyQuaternion(o.qh));
   const s = eul(c.sp[0] / 3, c.sp[1] / 3, c.sp[2] / 3);
   o.q1 = o.qh.clone().multiply(s); o.q2 = o.q1.clone().multiply(s); o.q3 = o.q2.clone().multiply(s);
   o.spine = o.hips.clone().add(off('hips', 'spine').applyQuaternion(o.qh));
@@ -44,7 +44,7 @@ function trunk(c) {
   o.qn = o.q3.clone().multiply(h); o.qhd = o.qn.clone().multiply(h);
   o.neck = o.spine2.clone().add(off('spine2', 'neck').applyQuaternion(o.q3));
   o.head = o.neck.clone().add(off('neck', 'head').applyQuaternion(o.qn));
-  o.top = o.head.clone().add(new Vector3(0, .18, .03).applyQuaternion(o.qhd));
+  o.top = o.head.clone().add(new Vector3(0, .2, .03).applyQuaternion(o.qhd));
   for (const [k, s] of [['L', 1], ['R', -1]]) {
     const sc = c.sc[k];
     const qs = o.q3.clone().multiply(eul(0, -s * sc[0], s * sc[1]));
@@ -68,6 +68,13 @@ function ik(root, target, l1, l2, pole) {
   return {mid, end: root.clone().addScaledVector(d, dist), p, err};
 }
 
+/* Pareil, mais le coude ne descend jamais sous le sol */
+function ikF(root, target, l1, l2, pole, min) {
+  let r = ik(root, target, l1, l2, pole); if (r.mid.y >= min) return r;
+  const p = r.p.clone(); for (let i = 0; i < 40 && r.mid.y < min; i++) { p.y += .06; r = ik(root, target, l1, l2, p); }
+  return r;
+}
+
 const pick = (p, side, both) => p[side] !== undefined ? {v: p[side], s: 1} : {v: p[both], s: side[0] === 'R' ? -1 : 1};
 const mx = (a, s) => a && [a[0] * s, a[1], a[2]];
 
@@ -76,6 +83,12 @@ function compile(p) {
   const c = {hip: V(p.hip), pel: eul(...(p.pel || [0])), sp: p.sp || [0, 0, 0], hd: p.hd || [0, 0, 0], sc: {}, hand: {}, foot: {}, raw: p};
   c.sc.L = p.scL || p.sc || [0, 0]; c.sc.R = p.scR || p.sc || [0, 0];
   let t = trunk(c);
+  /* str : jambes tendues, le corps avance ou recule pour garder l'appui des pieds (planches, pompes) */
+  if (p.str) for (const k of ['L', 'R']) {
+    const {v, s} = pick(p, k + 'f', 'F'), A = V(mx(v.p, s)), h = t['hj' + k], R = (LEN.th + LEN.sh) * .997;
+    c.hip.z += (A.z + Math.sqrt(Math.max(0, R * R - (A.x - h.x) ** 2 - (A.y - h.y) ** 2)) - h.z) / 2;
+  }
+  t = trunk(c);
   /* l'omoplate monte avec le bras */
   for (const k of ['L', 'R']) {
     if (p.sc || p['sc' + k]) continue;
@@ -87,17 +100,17 @@ function compile(p) {
   t = trunk(c);
   for (const k of ['L', 'R']) {
     const side = k === 'L' ? 1 : -1;
-    const {v, s} = pick(p, k + 'h', 'H'), h = v || {m: 's', p: [.05, -.53, .03]};
+    const {v, s} = pick(p, k + 'h', 'H'), h = v || {m: 's', p: [.05, -.53, .03]}, dir = (a) => { const o = V(mx(a, s)); return h.m === 'p' ? o.applyQuaternion(t.qh) : o; };
     const P = handWorld(h, s, t, k);
-    const e = h.e ? V(mx(h.e, s)) : new Vector3(side * .35, -.25, -1).applyQuaternion(t.q3);
+    const e = h.e ? dir(h.e) : new Vector3(side * .35, -.25, -1).applyQuaternion(t.q3);
     const r = ik(t['ar' + k], P, LEN.ua, LEN.fa, e);
-    const fd = h.f ? V(mx(h.f, s)) : r.end.clone().sub(r.mid);
-    const n = h.n ? V(mx(h.n, s)) : new Vector3(-side, 0, .15).applyQuaternion(t.q3);
+    const fd = h.f ? dir(h.f) : r.end.clone().sub(r.mid);
+    const n = h.n ? dir(h.n) : new Vector3(-side, 0, .15).applyQuaternion(t.q3);
     c.hand[k] = {p: P, free: h.m !== 'w', rel: P.clone().sub(t['ar' + k]), e: e.normalize(), g: h.g ?? .15,
       q: align(new Vector3(side, 0, 0), new Vector3(0, -1, 0), fd, n), err: r.err};
     const {v: fv, s: fs} = pick(p, k + 'f', 'F');
     const f = fv || {p: [.09, ANK, 0]}, A = f.m === 'h' ? V(mx(f.p, fs)).add(t['hj' + k]) : f.m === 'b' ? V(mx(f.p, fs)).applyQuaternion(t.qh).add(t['hj' + k]) : V(mx(f.p, fs));
-    const kn = f.k ? V(mx(f.k, fs)) : new Vector3(side * .06, 0, 1).applyQuaternion(t.qh);
+    const px = new Vector3(1, 0, 0).applyQuaternion(t.qh), kn = f.k ? V(mx(f.k, fs)) : A.clone().sub(t['hj' + k]).normalize().cross(px).addScaledVector(px, side * .08);
     const g = ik(t['hj' + k], A, LEN.th, LEN.sh, kn);
     let q, qt;
     if (f.q) { q = eul(f.q[0], (f.q[1] || 0) * fs, (f.q[2] || 0) * fs); qt = f.t ? eul(f.t[0], (f.t[1] || 0) * fs, (f.t[2] || 0) * fs) : q.clone(); }
@@ -109,6 +122,7 @@ function compile(p) {
 function handWorld(h, s, t, k) {
   const v = V(mx(h.p, s));
   if (h.m === 'w') return v;
+  if (h.m === 'p') return v.applyQuaternion(t.qh).add(t.hips);
   if (h.m === 'c') v.applyQuaternion(t.q3);
   return v.add(t['ar' + k]);
 }
@@ -119,6 +133,13 @@ function mirror(p) {
   for (const [a, b, foot] of [['Lh', 'Rh', 0], ['Lf', 'Rf', 1]]) { delete m[a]; delete m[b]; if (p[b]) m[a] = flip(p[b], foot); if (p[a]) m[b] = flip(p[a], foot); }
   delete m.scL; delete m.scR; if (p.scR) m.scL = p.scR; if (p.scL) m.scR = p.scL;
   return m;
+}
+/* Remonte le pied si le talon, l'avant ou les orteils passent sous le sol pendant un mouvement */
+let ground = null;
+function lift(P, q, qt) {
+  const ball = V(BALL).applyQuaternion(q).add(P); let d = 0;
+  for (const p of [V(HEEL).applyQuaternion(q).add(P), ball, new Vector3(0, 0, .085).applyQuaternion(qt).add(ball)]) d = Math.max(d, ground(p.z) - p.y);
+  P.y += d;
 }
 const l3 = (a, b, u) => a.map((x, i) => x + ((b[i] || 0) - x) * u);
 /* Interpolation entre deux poses canoniques */
@@ -137,7 +158,13 @@ function blend(a, b, u) {
   for (const k of ['L', 'R']) {
     const x = a.hand[k], y = b.hand[k], f = a.foot[k], g = b.foot[k];
     c.hand[k] = {p: mixP(x, y, t['ar' + k]), e: x.e.clone().lerp(y.e, u), q: x.q.clone().slerp(y.q, u), g: x.g + (y.g - x.g) * u};
-    c.foot[k] = {p: mixP(f, g, t['hj' + k]), k: f.k.clone().lerp(g.k, u), q: f.q.clone().slerp(g.q, u), qt: f.qt.clone().slerp(g.qt, u)};
+    const q = f.q.clone().slerp(g.q, u), qt = f.qt.clone().slerp(g.qt, u); let P = mixP(f, g, t['hj' + k]);
+    if (!f.free && !g.free) for (const piv of [BALL, HEEL]) {
+      const at = (z, r) => V(piv).applyQuaternion(r).add(z), A = at(f.p, f.q), B = at(g.p, g.q);
+      if (A.distanceTo(B) < .03) { P = A.lerp(B, u).sub(V(piv).applyQuaternion(q)); break; }
+    }
+    if (ground) lift(P, q, qt);
+    c.foot[k] = {p: P, k: f.k.clone().lerp(g.k, u), q, qt};
   }
   return c;
 }
@@ -145,70 +172,99 @@ function blend(a, b, u) {
 /* ---------- Corps, muscles, accessoires ---------- */
 const MUSCLES = ['quadriceps', 'ischios', 'fessiers', 'adducteurs', 'mollets', 'tibias', 'chevilles', 'abdos', 'obliques', 'lombaires', 'dos', 'trapezes', 'pectoraux', 'epaules', 'coiffe', 'biceps', 'triceps', 'avantbras', 'hanches'];
 function muscleOf(bone, p, n) {
-  const x = Math.abs(p.x), inn = -Math.sign(p.x) * n.x;
-  if (/UpLeg/.test(bone)) { if (n.z < 0 && p.y > .84) return 'fessiers'; if (inn > .72) return 'adducteurs'; return n.z > -.1 ? (p.y > .9 ? 'hanches' : 'quadriceps') : 'ischios'; }
-  if (/Leg$/.test(bone)) return p.y > .47 ? '' : p.y < .16 ? 'chevilles' : n.z < .1 ? 'mollets' : 'tibias';
-  if (/Foot|Toe/.test(bone)) return 'chevilles';
-  if (/Hips/.test(bone) && p.y > 1.03) return n.z > .35 ? 'abdos' : n.z < -.35 ? 'lombaires' : 'obliques';
-  if (/Hips/.test(bone)) return n.z < -.1 ? 'fessiers' : n.z > .3 ? 'hanches' : 'hanches';
-  if (/Spine$|Spine1/.test(bone)) return n.z > .35 ? 'abdos' : n.z < -.35 ? 'lombaires' : 'obliques';
-  if (/Spine2/.test(bone)) return n.z < 0 ? (p.y > 1.42 ? 'trapezes coiffe' : p.y > 1.31 && x > .05 ? 'dos coiffe' : 'dos') : p.y > 1.27 ? 'pectoraux' : 'abdos';
-  if (/Shoulder/.test(bone)) return n.z > .2 ? 'pectoraux' : 'coiffe';
-  if (/Neck/.test(bone)) return n.z < 0 ? 'trapezes' : '';
+  const x = Math.abs(p.x), inn = -Math.sign(p.x) * n.x, y = p.y;
+  if (/Head|Hand|Toe/.test(bone)) return '';
+  if (/UpLeg/.test(bone) || (/Hips/.test(bone) && y < .93)) { if (y < .53) return ''; if (n.z < .05 && y > .83) return 'fessiers'; if (inn > .6 && y > .6) return 'adducteurs'; return n.z > -.1 ? (y > .89 ? 'hanches' : 'quadriceps') : 'ischios'; }
+  if (/Leg$/.test(bone)) return y > .46 ? '' : y < .19 ? 'chevilles' : n.z < .15 ? 'mollets' : 'tibias';
+  if (/Foot/.test(bone)) return y > .07 ? 'chevilles' : '';
   if (/ForeArm/.test(bone)) return 'avantbras';
-  if (/Arm/.test(bone)) return x < .27 ? (n.z < -.2 ? 'epaules coiffe' : 'epaules') : n.z > 0 ? 'biceps' : 'triceps';
-  return '';
+  if (/Arm/.test(bone)) return x < .345 ? (n.z < -.35 ? 'epaules coiffe' : 'epaules') : x > .49 ? '' : n.z > 0 ? 'biceps' : 'triceps';
+  if (/Neck/.test(bone)) return n.z < .1 ? 'trapezes' : '';
+  if (n.z > .3) return y > 1.31 ? (y > 1.52 ? '' : 'pectoraux') : y < .98 ? 'hanches' : x < .1 ? 'abdos' : 'obliques';
+  if (n.z > -.35 && y < 1.3) return y < .96 ? 'fessiers' : 'obliques';
+  if (y < .99) return 'fessiers';
+  if (y < 1.14) return 'lombaires';
+  if (y < 1.36) return 'dos';
+  return x > .07 && y < 1.5 ? 'trapezes coiffe dos' : 'trapezes';
 }
-const PAL = {body: '#f4f5f7', joint: '#22262e', hot: '#ff4a26', warm: '#ffb29f', prop: '#ffc928', wood: '#ffffff', steel: '#20242c', mat: '#ffffff'};
+const PAL = {hot: '#e8230c', warm: '#ff8a5c', prop: '#f7c04a', wood: '#ffffff', steel: '#20242c', mat: '#ffffff'};
 
+const b64 = (t, C) => { const u = Uint8Array.from(atob(t), (c) => c.charCodeAt(0)); return new C(u.buffer); };
+const texture = (src) => new Promise((ok, ko) => { const i = new Image(); i.onload = () => { const t = new THREE.Texture(i); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.needsUpdate = true; ok(t); }; i.onerror = ko; i.src = src; });
+/* Peau et tissu, avec les muscles qui travaillent teintés par-dessus la texture */
+function skin(map, rough) {
+  const m = new THREE.MeshStandardMaterial({map, roughness: rough, metalness: 0});
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.cHot = {value: new Color(PAL.hot)}; sh.uniforms.cWarm = {value: new Color(PAL.warm)};
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 mus; varying vec2 vMus;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvMus = mus;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vMus; uniform vec3 cHot; uniform vec3 cWarm;')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        float lum = clamp(dot(diffuseColor.rgb, vec3(.35, .5, .15)) * 1.5 + .38, .5, 1.12);
+        float wa = smoothstep(.3, .7, vMus.y), ho = smoothstep(.3, .7, vMus.x);
+        diffuseColor.rgb = mix(diffuseColor.rgb, cWarm * lum, wa * .62); diffuseColor.rgb = mix(diffuseColor.rgb, cHot * lum, ho * .84);`);
+  };
+  return m;
+}
 class Rig {
-  constructor(gltf) {
-    this.root = gltf.scene; this.b = {}; this.fingers = {L: [], R: []};
-    this.root.traverse((o) => {
-      if (o.isBone) { const n = o.name.replace(/^mixamorig:?/, ''); this.b[n] = o; const m = n.match(/^(Left|Right)Hand(Index|Middle|Ring|Pinky|Thumb)([123])$/); if (m) this.fingers[m[1][0]].push([o, m[2], +m[3]]); }
-      if (o.isSkinnedMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; if (/Surface/.test(o.name)) this.surf = o; else this.joints = o; }
-    });
-    this.root.updateMatrixWorld(true);
-    for (const m of [this.surf, this.joints]) {
-      m.material = new THREE.MeshStandardMaterial({color: '#fff', vertexColors: true, roughness: .55, metalness: 0});
-      const g = m.geometry, pos = g.attributes.position, nor = g.attributes.normal, si = g.attributes.skinIndex, sw = g.attributes.skinWeight, N = pos.count;
-      m.skeleton.update(); const names = m.skeleton.bones.map((b) => b.name), v = new Vector3(), n = new Vector3(); m.mus = new Array(N);
-      for (let i = 0; i < N; i++) {
-        let best = 0, w = -1; for (let j = 0; j < 4; j++) { const q = sw.getComponent(i, j); if (q > w) { w = q; best = si.getComponent(i, j); } }
-        v.fromBufferAttribute(pos, i); m.applyBoneTransform(i, v); v.applyMatrix4(m.matrixWorld); n.fromBufferAttribute(nor, i).normalize();
-        const bn = names[best]; m.mus[i] = m === this.joints && !/Spine|Neck|Shoulder/.test(bn) && !(/Hips/.test(bn) && v.y > 1.0) ? [] : muscleOf(bn, v, n).split(' ');
-      }
-      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+  constructor(D, maps) {
+    this.b = {}; this.fingers = {L: [], R: []}; this.root = new THREE.Group();
+    const bones = [], inv = [], one = new Vector3(1, 1, 1);
+    for (const [n, par, rest, bind, R] of D.bones) {
+      const o = new THREE.Bone(); o.name = n; o.position.copy(V(rest)); this.b[n] = o;
+      if (par >= 0) { o.position.sub(V(D.bones[par][2])); bones[par].add(o); } else this.root.add(o);
+      bones.push(o); inv.push(new Matrix4().compose(V(bind), new Quaternion(...R), one).invert());
+      const m = n.match(/^(Left|Right)Hand(Index|Middle|Ring|Pinky|Thumb)([123])$/); if (m) this.fingers[m[1][0]].push([o, m[2], +m[3]]);
     }
+    this.thumb = {L: this.b.LeftHandThumb2.position.clone().normalize(), R: this.b.RightHandThumb2.position.clone().normalize()};
+    const N = D.n, g = new THREE.BufferGeometry(), q = b64(D.pos, Int16Array), pos = new Float32Array(N * 3); for (let i = 0; i < q.length; i++) pos[i] = q[i] / 32767 * 2;
+    const nor = b64(D.nor, Int8Array), si = b64(D.si, Uint8Array), sw = b64(D.sw, Uint8Array), idx = b64(D.idx, Uint16Array);
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3, true)); g.setAttribute('uv', new THREE.BufferAttribute(b64(D.uv, Uint16Array), 2, true));
+    g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4, true)); g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.setAttribute('mus', new THREE.BufferAttribute(new Float32Array(N * 2), 2)); g.addGroup(0, D.split, 0); g.addGroup(D.split, idx.length - D.split, 1);
+    const m = this.mesh = new THREE.SkinnedMesh(g, [skin(maps[0], .78), skin(maps[1], .7)]); m.castShadow = m.receiveShadow = true; m.frustumCulled = false;
+    this.root.add(m); this.root.updateMatrixWorld(true); m.bind(new THREE.Skeleton(bones, inv), new Matrix4());
+    /* chaque sommet est ramené dans la pose neutre pour savoir quel muscle il couvre */
+    const p = new Vector3(), n = new Vector3(), qr = new Quaternion(), key = new Map(); this.mus = []; this.same = new Int32Array(N); this.tpose = [];
+    for (let i = 0; i < N; i++) {
+      let best = 0; for (let j = 1; j < 4; j++) if (sw[i * 4 + j] > sw[i * 4 + best]) best = j;
+      const d = D.bones[si[i * 4 + best]]; qr.set(...d[4]).invert(); p.fromArray(pos, i * 3).sub(V(d[3])).applyQuaternion(qr).add(V(d[2])); n.fromArray(nor, i * 3).normalize().applyQuaternion(qr);
+      this.mus.push(i >= 0 ? muscleOf(d[0], p, n).split(' ') : []); this.tpose.push([d[0], p.clone()]);
+      const k = q[i * 3] + ',' + q[i * 3 + 1] + ',' + q[i * 3 + 2]; if (!key.has(k)) key.set(k, i); this.same[i] = key.get(k);
+    }
+    this.adj = Array.from({length: N}, () => new Set());
+    for (let i = 0; i < idx.length; i += 3) for (let a = 0; a < 3; a++) for (let c = 0; c < 3; c++) if (a !== c) this.adj[this.same[idx[i + a]]].add(this.same[idx[i + c]]);
     this.paint([], []);
   }
   paint(hot, warm) {
     const key = hot.join() + '|' + warm.join(); if (this.key === key) return; this.key = key;
-    const h = new Color(PAL.hot), w = new Color(PAL.warm);
-    for (const m of [this.surf, this.joints]) {
-      const c = m.geometry.attributes.color, b = new Color(m === this.surf ? PAL.body : PAL.joint);
-      m.mus.forEach((l, i) => { const k = l.some((x) => hot.includes(x)) ? h : l.some((x) => warm.includes(x)) ? w : b; c.setXYZ(i, k.r, k.g, k.b); }); c.needsUpdate = true;
-    }
+    const N = this.mus.length, at = this.mesh.geometry.attributes.mus;
+    [hot, warm].forEach((list, ch) => {
+      let v = new Float32Array(N); const cnt = new Float32Array(N);
+      this.mus.forEach((l, i) => { const s = this.same[i]; v[s] += l.some((x) => list.includes(x)) ? 1 : 0; cnt[s]++; }); for (let i = 0; i < N; i++) if (cnt[i]) v[i] /= cnt[i];
+      for (let it = 0; it < 2; it++) { const w = new Float32Array(N); this.adj.forEach((a, i) => { if (!a.size) return; let t = 0; for (const j of a) t += v[j]; w[i] = v[i] * .5 + t / a.size * .5; }); v = w; }
+      for (let i = 0; i < N; i++) at.array[i * 2 + ch] = v[this.same[i]];
+    });
+    at.needsUpdate = true;
   }
   apply(c) {
     const t = trunk(c), b = this.b, W = new Map();
     const set = (n, q, parent) => { b[n].quaternion.copy(parent ? parent.clone().invert().multiply(q) : q); W.set(n, q); };
-    b.Hips.position.copy(t.hips).multiplyScalar(100);
+    b.Hips.position.copy(t.hips);
     set('Hips', t.qh); set('Spine', t.q1, t.qh); set('Spine1', t.q2, t.q1); set('Spine2', t.q3, t.q2); set('Neck', t.qn, t.q3); set('Head', t.qhd, t.qn);
     const J = this.J = {hip: c.hip.clone(), head: t.head, top: t.top, chest: t.spine2, L: {}, R: {}};
     for (const [k, s, S] of [['L', 1, 'Left'], ['R', -1, 'Right']]) {
-      const h = c.hand[k], r = ik(t['ar' + k], h.p, LEN.ua, LEN.fa, h.e), X = new Vector3(s, 0, 0), back = new Vector3(0, 0, -1);
+      const h = c.hand[k], r = ikF(t['ar' + k], h.p, LEN.ua, LEN.fa, h.e, .035), X = new Vector3(s, 0, 0), back = new Vector3(0, 0, -1);
       set(S + 'Shoulder', t['qs' + k], t.q3);
       const qa = align(X, back, r.mid.clone().sub(t['ar' + k]), r.p), fd = r.end.clone().sub(r.mid).normalize();
       let qf = align(X, back, fd, r.p);
       const hx = X.clone().applyQuaternion(h.q), roll = new Quaternion().setFromUnitVectors(hx, fd).multiply(h.q);
       qf = qf.slerp(roll, .55);
       set(S + 'Arm', qa, t['qs' + k]); set(S + 'ForeArm', qf, qa); set(S + 'Hand', h.q, qf);
-      for (const [o, f, i] of this.fingers[k]) { const g = h.g; if (f === 'Thumb') o.quaternion.setFromEuler(new Euler(0, s * (i === 1 ? .1 : .25) * g * 1.5, -s * g * .55)); else o.quaternion.setFromEuler(new Euler(0, 0, -s * g * (i === 1 ? 1.25 : i === 2 ? 1.7 : 1.1))); }
+      for (const [o, f, i] of this.fingers[k]) { const g = h.g; if (f === 'Thumb') { if (i === 1) { const a = new Vector3(s * .02, -.5, .86).lerp(new Vector3(s * .55, -.8, .12), g).normalize(); a.lerp(new Vector3(s * .62, .06, .78), Math.max(0, 1 - g * 5)).normalize(); o.quaternion.setFromUnitVectors(this.thumb[k], a); } else o.quaternion.setFromEuler(new Euler(0, s * g * .35, -s * g * .2)); } else o.quaternion.setFromEuler(new Euler(0, 0, -s * g * (i === 1 ? 1.25 : i === 2 ? 1.7 : 1.1))); }
       const f = c.foot[k], g = ik(t['hj' + k], f.p, LEN.th, LEN.sh, f.k), Y = new Vector3(0, -1, 0);
       const qu = align(Y, FWD, g.mid.clone().sub(t['hj' + k]), g.p), ql = align(Y, FWD, g.end.clone().sub(g.mid), g.p);
       set(S + 'UpLeg', qu, t.qh); set(S + 'Leg', ql, qu); set(S + 'Foot', f.q, ql); set(S + 'ToeBase', f.qt, f.q);
-      Object.assign(J[k], {sh: t['ar' + k], el: r.mid, wr: r.end, qh: h.q, grip: r.end.clone().add(new Vector3(s * .095, -.036, 0).applyQuaternion(h.q)), hj: t['hj' + k], kn: g.mid, an: g.end, toe: g.end.clone().add(new Vector3(0, -.0873, .107).applyQuaternion(f.q))});
+      Object.assign(J[k], {sh: t['ar' + k], el: r.mid, wr: r.end, qh: h.q, grip: r.end.clone().add(new Vector3(s * .088, -.034, 0).applyQuaternion(h.q)), hj: t['hj' + k], kn: g.mid, an: g.end, toe: g.end.clone().add(V(BALL).applyQuaternion(f.q))});
     }
     return J;
   }
@@ -242,8 +298,8 @@ function clip(id) {
   const a = POSES[id]; if (!a) return null;
   let keys = a.keys.map((k) => ({...k}));
   if (a.alt) keys = keys.concat(a.keys.map((k) => ({...k, pose: mirror(k.pose), step: undefined})));
-  let T = 0; const errs = [];
-  keys.forEach((k, i) => { k.c = compile(k.pose); k.t0 = T; T += (k.hold || 0) + (k.go ?? .8); for (const s of ['L', 'R']) { if (k.c.hand[s].err > .012) errs.push(`${id}[${i}] main ${s} ${k.c.hand[s].err.toFixed(3)}`); if (k.c.foot[s].err > .012) errs.push(`${id}[${i}] pied ${s} ${k.c.foot[s].err.toFixed(3)}`); } });
+  let T = 0; const errs = []; ground = a.ground || ((z) => 0);
+  keys.forEach((k, i) => { k.c = compile(k.pose); for (const s of ['L', 'R']) lift(k.c.foot[s].p, k.c.foot[s].q, k.c.foot[s].qt); k.t0 = T; T += (k.hold || 0) + (k.go ?? .8); for (const s of ['L', 'R']) { if (k.c.hand[s].err > .012) errs.push(`${id}[${i}] main ${s} ${k.c.hand[s].err.toFixed(3)}`); if (k.c.foot[s].err > .012) errs.push(`${id}[${i}] pied ${s} ${k.c.foot[s].err.toFixed(3)}`); } });
   return cache[id] = {id, a, keys, T, errs};
 }
 const EASE = {io: (u) => u * u * (3 - 2 * u), lin: (u) => u, out: (u) => 1 - (1 - u) * (1 - u), in: (u) => u * u};
@@ -252,11 +308,11 @@ function sample(cl, time) {
   let i = n - 1; while (i > 0 && cl.keys[i].t0 > t) i--;
   const k = cl.keys[i], x = t - k.t0, h = k.hold || 0, g = k.go ?? .8;
   if (n === 1 || x <= h || !g) return {c: k.c, i, u: 0};
-  const nx = cl.keys[(i + 1) % n];
+  const nx = cl.keys[(i + 1) % n]; ground = cl.a.ground || ((z) => 0);
   return {c: blend(k.c, nx.c, (EASE[k.ease || cl.a.ease || 'io'])(Math.min(1, (x - h) / g))), i, u: (x - h) / g};
 }
 
-/* Scène partagée : un mannequin, plusieurs surfaces d'affichage */
+/* Scène partagée : un personnage, plusieurs surfaces d'affichage */
 let rig, scene, propG, live, dbs, arrowG, ropeG, ready, curId = null, sun;
 const views = new Set();
 function init() {
@@ -269,8 +325,7 @@ function init() {
     const fl = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.ShadowMaterial({opacity: .26})); fl.rotation.x = -Math.PI / 2; fl.position.y = -.006; fl.receiveShadow = true; scene.add(fl);
     propG = new THREE.Group(); arrowG = new THREE.Group(); ropeG = new THREE.Group(); scene.add(propG, arrowG, ropeG);
     dbs = {L: dumbbell(), R: dumbbell()}; scene.add(dbs.L, dbs.R);
-    const bin = Uint8Array.from(atob(window.BODY_GLB), (c) => c.charCodeAt(0));
-    new THREE.GLTFLoader().parse(bin.buffer, '', (g) => { rig = new Rig(g); scene.add(rig.root); window.BODY_GLB = null; ok(); }, ko);
+Promise.all(window.BODY.tex.map(texture)).then((maps) => { rig = new Rig(window.BODY, maps); scene.add(rig.root); window.BODY = null; ok(); }, ko);
   });
 }
 function dispose(g) { g.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); }); g.clear(); }
@@ -287,7 +342,7 @@ function setup(id) {
     b.expandByScalar(.09); b.min.y = Math.min(b.min.y, 0); cl.box = b;
     cl.path = (a.arrows || []).map((r) => { const pts = []; const A = cl.keys[r.a], B = cl.keys[r.b]; for (let i = 0; i <= 14; i++) { const J = rig.apply(blend(A.c, B.c, i / 14)); const p = (r.j.length > 1 && r.j[1] === '.') ? J[r.j[0]][r.j.slice(2)] : J[r.j]; pts.push(p.clone().add(V(r.off || [0, 0, 0]))); } return pts; });
   }
-  const am = new THREE.MeshStandardMaterial({color: '#ffc928', emissive: '#ffc928', emissiveIntensity: .35, roughness: .6});
+  const am = new THREE.MeshStandardMaterial({color: '#f7c04a', emissive: '#f7c04a', emissiveIntensity: .35, roughness: .6});
   cl.path.forEach((pts, i) => {
     const len = pts.reduce((s, p, j) => j ? s + p.distanceTo(pts[j - 1]) : 0, 0); if (len < .05) return;
     const e = pts.at(-1), d = e.clone().sub(pts.at(-4)).normalize(), t = tube(pts, .011, am), c = new THREE.Mesh(new THREE.CylinderGeometry(0, .036, .085, 18), am);
@@ -374,6 +429,7 @@ const Figure = {
       return this.sc.toDataURL('image/png');
     }).catch(() => null));
   },
+  get rig() { return rig; }, dbg: {clip: (id) => clip(id), sample, setup, pose, REST, LEN, trunk, compile, dbs: () => dbs, props: () => propG},
   check() { return Object.keys(POSES).flatMap((id) => clip(id).errs); }
 };
 window.Figure = Figure;
@@ -382,10 +438,10 @@ window.POSEKIT = {
   flat: (x, z, yaw = 8, k = [Math.sin(yaw * D) * .7, .3, 1]) => ({p: [x, ANK, z], q: [0, yaw], k}),
   flatY: (x, y, z, yaw = 8, k = [Math.sin(yaw * D) * .7, .3, 1]) => ({p: [x, ANK + y, z], q: [0, yaw], k}),
   /* pied sur l'avant, talon levé : (x,z) = position de la base des orteils */
-  toe(x, z, pitch, yaw = 0, y = 0, k) { const q = eul(pitch, yaw), v = new Vector3(0, .0873, -.107).applyQuaternion(q); return {p: [x + v.x, y + v.y, z + v.z], q: [pitch, yaw], t: [Math.max(0, pitch - 60), yaw], k}; },
+  toe(x, z, pitch, yaw = 0, y = 0, k) { const q = eul(pitch, yaw), v = V(BALL).negate().applyQuaternion(q); return {p: [x + v.x, y + v.y, z + v.z], q: [pitch, yaw], t: [Math.max(0, pitch - 60), yaw], k}; },
   /* pied sur le talon, pointe levée */
-  heel(x, z, pitch, yaw = 0, y = 0, k = [0, .3, 1]) { const q = eul(-pitch, yaw), v = new Vector3(0, .0873, .03).applyQuaternion(q); return {p: [x + v.x, y + v.y, z + v.z], q: [-pitch, yaw], k}; },
-  w: (x, y, z, o) => ({m: 'w', p: [x, y, z], ...o}), s: (x, y, z, o) => ({m: 's', p: [x, y, z], ...o}), c: (x, y, z, o) => ({m: 'c', p: [x, y, z], ...o}),
+  heel(x, z, pitch, yaw = 0, y = 0, k = [0, .3, 1]) { const q = eul(-pitch, yaw), v = V(HEEL).negate().applyQuaternion(q); return {p: [x + v.x, y + v.y, z + v.z], q: [-pitch, yaw], k}; },
+  w: (x, y, z, o) => ({m: 'w', p: [x, y, z], ...o}), s: (x, y, z, o) => ({m: 's', p: [x, y, z], ...o}), c: (x, y, z, o) => ({m: 'c', p: [x, y, z], ...o}), pv: (x, y, z, o) => ({m: 'p', p: [x, y, z], ...o}),
   /* pied libre, position relative à la hanche ; h = axes du monde, b = axes du bassin */
   fh: (x, y, z, o) => ({m: 'h', p: [x, y, z], ...o}), fb: (x, y, z, o) => ({m: 'b', p: [x, y, z], ...o})
 };

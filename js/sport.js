@@ -40,7 +40,7 @@ const strip = (id) => `<div class="steps">${stepsOf(id).map(({i, s}) => `<button
 const histOf = (id) => wos().filter((w) => w.sets?.[id]?.length).map((w) => ({l: fshort(w.date), t: fdate(w.date), v: Math.max(...w.sets[id])}));
 V.exo = (id) => {
   const x = EXOS[id]; if (!x) return V.exercices(); const H = histOf(id), pr = S.get('pref', id) || {}, isH = ['chaise', 'equilibre', 'copenhague', 'planchelat', 'hollow'].includes(id);
-  return `<div class="exo"><div style="position:relative">${stage(id, 'style="height:min(54vh,520px)"')}<button class="ib" style="position:absolute;top:calc(var(--st) + 10px);left:12px;margin:0;background:rgba(10,24,74,.55);color:#fff;z-index:3" data-a="back" data-to="exercices" aria-label="Retour">${ic('back')}</button></div>
+  return `<div class="exo"><div style="position:relative">${stage(id, 'style="height:min(54vh,520px)"')}<button class="ib" style="position:absolute;top:calc(var(--st) + 10px);left:12px;margin:0;background:rgba(12,24,36,.6);color:#fff;z-index:3" data-a="back" data-to="exercices" aria-label="Retour">${ic('back')}</button></div>
   <div class="body one" style="gap:26px;padding-top:20px"><div class="sec"><h1 style="font-size:clamp(28px,7.500vw,38px)">${x.n}</h1><p>${x.but}</p>${muscles(id)}${x.gear ? `<p class="s m">Matériel : ${x.gear.toLowerCase()}</p>` : ''}</div>
   <section class="sec"><h2>Étape par étape</h2>${strip(id)}</section>${cues(x)}
   <section class="sec"><h2>Respiration</h2><p>${x.resp}</p>${x.feel ? `<p><b>Où tu dois le sentir :</b> ${x.feel.toLowerCase()}.</p>` : ''}</section>
