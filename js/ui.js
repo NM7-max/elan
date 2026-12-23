@@ -41,7 +41,18 @@ const setCfg = (p) => S.patch('cfg', 'main', p);
 
 /* Programme sportif : quelle séance quel jour */
 const pweek = (d) => { const s = cfg().start; return s && d >= s ? Math.floor(diff(s, d) / 7) + 1 : 0; };
-const psess = (d) => { const o = S.get('day', d)?.sport; if (o?.key) return o.key; const w = pweek(d); return w && w <= PROG.WEEKS ? cfg().week[wd(d)] : null; };
+const weekOf = (d, c = cfg()) => (c.past || []).find((p) => d <= p.to)?.week || c.week;
+const psess = (d) => { const o = S.get('day', d)?.sport; if (o?.key) return o.key; const w = pweek(d); return w && w <= PROG.WEEKS ? weekOf(d)[wd(d)] : null; };
+/* Change la semaine type sans toucher aux jours jusqu'à « keep » : ils gardent la séance qui était prévue */
+const setWeek = (week, keep, more = {}) => { const c = cfg(), T = iso(); keep ||= doneOn(T) ? T : add(T, -1); setCfg({week, past: [...(c.past || []).filter((p) => p.to < keep), {to: keep, week: weekOf(keep, c)}], ...more}); };
+/* Semaine type avec le repos au jour r (0 = lundi) : la séance A tombe le lendemain, l'ordre et les écarts restent les mêmes */
+const restWeek = (r) => { const p = Array(7); PROG.DEFAULT_WEEK.forEach((k, i) => p[(r + 1 + i) % 7] = k); return p; };
+/* Une seule fois : le repos passe au dimanche. La semaine en cours garde ses séances jusqu'au samedi. */
+function sundayRest() {
+  const c = S.get('cfg', 'main'); if (!c?.start || c.sun) return; const w = c.week || PROG.DEFAULT_WEEK; if (w[6] === 'R') return void setCfg({sun: 1});
+  const r = w.indexOf('R'), same = r >= 0 && restWeek(r).every((k, i) => k === w[i]), n = same ? restWeek(6) : w.map((k, i) => i === 6 ? 'R' : i === r ? w[6] : k), T = iso();
+  setWeek(n, wd(T) === 6 ? null : add(T, 5 - wd(T)), {sun: 1});
+}
 const sname = (k) => PROG.SESS[k]?.n || {L: 'Intervalles libres', X: 'Autre activité'}[k] || k;
 const wos = () => S.all('wo').sort((a, b) => (a.date + (a.at || '')).localeCompare(b.date + (b.at || '')));
 const doneOn = (d, k = psess(d)) => S.all('wo').find((w) => w.date === d && (w.key === k || w.repl === k));
